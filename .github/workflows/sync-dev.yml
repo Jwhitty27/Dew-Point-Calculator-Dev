@@ -1,0 +1,46 @@
+name: Sync feature and deploy DEV
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: dev-pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch public feature branch
+        run: git clone --depth 1 --branch feature https://github.com/Jwhitty27/Dew-Point-Calculator.git upstream
+      - name: Build isolated DEV site
+        run: |
+          mkdir -p site
+          cp manifest.json icon.svg site/
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          sha = subprocess.check_output(['git','-C','upstream','rev-parse','--short','HEAD'],text=True).strip()
+          h = Path('upstream/index.html').read_text()
+          h = h.replace('dew-values','dew-dev-values').replace('dew-forecast','dew-dev-forecast')
+          h = h.replace('<title>Dew Point Calculator</title>','<title>Dew Point DEV</title>')
+          h = h.replace('<h1>Dew Point Calculator</h1>','<h1>Dew Point Calculator <small style="font-size:14px;background:#a75b13;padding:5px 9px;border-radius:8px">DEV</small></h1>')
+          h = h.replace('href="icon-192.png"','href="icon.svg"')
+          h = h.replace('</footer>',f'<p>DEV build {sha}</p></footer>')
+          Path('site/index.html').write_text(h)
+          sw = Path('sw.js').read_text().replace('dew-dev-v2.0.1','dew-dev-'+sha)
+          Path('site/sw.js').write_text(sw)
+          PY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deployment
