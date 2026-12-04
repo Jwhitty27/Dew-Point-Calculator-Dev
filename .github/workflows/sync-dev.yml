@@ -1,23 +1,30 @@
 name: Sync feature and deploy DEV
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/sync-dev.yml']
   schedule:
     - cron: '17,47 * * * *'
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
   group: dev-pages
   cancel-in-progress: false
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    timeout-minutes: 10
+    outputs:
+      artifact_name: ${{ steps.package.outputs.name }}
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Fetch public feature branch
         run: git clone --depth 1 --branch feature https://github.com/Jwhitty27/Dew-Point-Calculator.git upstream
       - name: Build isolated DEV site
@@ -38,9 +45,44 @@ jobs:
           sw = Path('sw.js').read_text().replace('dew-dev-v2.0.1','dew-dev-'+sha)
           Path('site/sw.js').write_text(sw)
           PY
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - name: Set unique artifact name
+        id: package
+        run: echo "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v5
+        id: upload
         with:
           path: site
-      - uses: actions/deploy-pages@v4
+          name: ${{ steps.package.outputs.name }}
+          retention-days: 3
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Wait for artifact visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..12}; do
+            if response=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --method GET -f name="$ARTIFACT_NAME" -F per_page=100); then
+              if jq -e --arg name "$ARTIFACT_NAME" --arg id "$ARTIFACT_ID" '[.artifacts[] | select(.name == $name and .expired == false)] | length == 1 and (.[0].id | tostring) == $id' <<< "$response" >/dev/null; then
+                echo "Artifact $ARTIFACT_NAME ($ARTIFACT_ID) is available."
+                exit 0
+              fi
+            fi
+            echo "Artifact not visible yet (attempt $attempt/12)."
+            if [ "$attempt" -lt 12 ]; then sleep 10; fi
+          done
+          echo "::error::Deployment artifact did not become available."
+          exit 1
+      - uses: actions/deploy-pages@v5
         id: deployment
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
